@@ -241,7 +241,14 @@ public sealed class IntervalAction : IDisposable
 
 		if (intervalActionOptions.AsyncAction is null)
 		{
-			Ensure.NotNull(intervalActionOptions.Action);
+			// Action defaults to the NoAction sentinel rather than null, so an Action left unset would
+			// otherwise pass a null check and poll a no-op forever.
+			if (intervalActionOptions.Action is null || ReferenceEquals(intervalActionOptions.Action, IntervalActionOptions.NoAction))
+			{
+				throw new ArgumentNullException(
+					$"{nameof(intervalActionOptions)}.{nameof(IntervalActionOptions.Action)}",
+					$"Set {nameof(IntervalActionOptions.Action)} or {nameof(IntervalActionOptions.AsyncAction)}.");
+			}
 		}
 		else if (intervalActionOptions.Action is not null && !ReferenceEquals(intervalActionOptions.Action, IntervalActionOptions.NoAction))
 		{
