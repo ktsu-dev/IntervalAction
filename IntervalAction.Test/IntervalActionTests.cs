@@ -846,6 +846,60 @@ public class IntervalActionTests
 	}
 
 	[TestMethod]
+	public async Task ACancellationCallbackFailureFromBeforeARestartIsNotReportedAfterIt()
+	{
+		// Arrange: the first run's token callback blocks until released, then throws
+		using ManualResetEventSlim started = new();
+		using ManualResetEventSlim releaseCallback = new();
+		using ManualResetEventSlim callbackThrowing = new();
+		int runs = 0;
+		IntervalAction intervalAction = IntervalAction.Start(new()
+		{
+			PollingInterval = TimeSpan.FromMilliseconds(10),
+			ActionInterval = TimeSpan.FromMilliseconds(50),
+			AsyncAction = async cancellationToken =>
+			{
+				if (Interlocked.Increment(ref runs) == 1)
+				{
+					using CancellationTokenRegistration registration = cancellationToken.Register(() =>
+					{
+						releaseCallback.Wait();
+						callbackThrowing.Set();
+						throw new InvalidOperationException("cleanup of the stopped run failed");
+					});
+					started.Set();
+					try
+					{
+						await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+					}
+					catch (OperationCanceledException)
+					{
+					}
+				}
+			},
+		});
+		Assert.IsTrue(started.Wait(TimeSpan.FromSeconds(10)), "The action should start.");
+
+		// Act: restart before the stopped run's callback has finished, then let it throw
+		intervalAction.Stop();
+		intervalAction.Restart();
+		releaseCallback.Set();
+		Assert.IsTrue(callbackThrowing.Wait(TimeSpan.FromSeconds(10)), "The callback should run.");
+
+		// Assert: the restarted instance keeps polling and reports nothing
+		int runsAfterRestart = Volatile.Read(ref runs);
+		Stopwatch stopwatch = Stopwatch.StartNew();
+		while (stopwatch.Elapsed < TimeSpan.FromMilliseconds(500))
+		{
+			intervalAction.RethrowExceptions();
+			await Task.Delay(10).ConfigureAwait(false);
+		}
+
+		Assert.IsGreaterThan(runsAfterRestart, Volatile.Read(ref runs), "Polling should continue after the restart.");
+		await intervalAction.StopAsync().ConfigureAwait(false);
+	}
+
+	[TestMethod]
 	public void StartThrowsWhenBothActionAndAsyncActionAreSet()
 	{
 		IntervalActionOptions options = new()
