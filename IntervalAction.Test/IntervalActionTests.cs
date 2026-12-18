@@ -123,6 +123,25 @@ public class IntervalActionTests
 	}
 
 	[TestMethod]
+	public void StartWithoutActionOrAsyncActionThrows()
+	{
+		Assert.ThrowsExactly<ArgumentNullException>(() => IntervalAction.Start(new IntervalActionOptions()));
+	}
+
+	[TestMethod]
+	public void StartWithNullAsyncActionAndNoActionThrows()
+	{
+		Func<CancellationToken, Task>? configuredWork = null;
+		IntervalActionOptions options = new()
+		{
+			PollingInterval = TimeSpan.FromMilliseconds(10),
+			ActionInterval = TimeSpan.FromMilliseconds(10),
+			AsyncAction = configuredWork,
+		};
+		Assert.ThrowsExactly<ArgumentNullException>(() => IntervalAction.Start(options));
+	}
+
+	[TestMethod]
 	[DataRow(-2000)]
 	[DataRow(0)]
 	[DataRow(-1)] // Timeout.InfiniteTimeSpan
