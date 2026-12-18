@@ -874,6 +874,7 @@ public class IntervalActionTests
 					}
 					catch (OperationCanceledException)
 					{
+						// Expected: Stop() cancels this run, and the run should end quietly
 					}
 				}
 			},
