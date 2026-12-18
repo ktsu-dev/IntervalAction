@@ -151,6 +151,18 @@ public sealed class IntervalAction : IDisposable
 	private Exception? CancellationFailure { get; set; }
 
 	/// <summary>
+	/// Gets or sets how many restarts have started a polling loop. Only read or set while holding
+	/// <see cref="Lock"/>.
+	/// </summary>
+	/// <remarks>
+	/// <see cref="StopCore"/> records this alongside the cancel it hands to the thread pool, and
+	/// <see cref="CancelAction"/> keeps a callback's failure only while it is unchanged. Otherwise a
+	/// restart that came before the stopped run's callbacks finished would discard the failure too
+	/// early, and the failure would then land on the new, healthy loop (ktsu-dev/IntervalAction#118).
+	/// </remarks>
+	private long RestartCount { get; set; }
+
+	/// <summary>
 	/// Gets or sets the most recent restart, which the next restart waits on before it begins.
 	/// </summary>
 	/// <remarks>
@@ -412,9 +424,11 @@ public sealed class IntervalAction : IDisposable
 	private void StopCore(out Task pollingTask, out Task? actionTask, out Task cancelTask)
 	{
 		CancellationTokenSource? actionCancellation;
+		long restartCount;
 
 		lock (Lock)
 		{
+			restartCount = RestartCount;
 			StopGeneration++;
 			EndPolling();
 			actionCancellation = ActionCancellation;
@@ -429,7 +443,7 @@ public sealed class IntervalAction : IDisposable
 		// is handed to the thread pool instead, outside the lock for the same reason.
 		cancelTask = actionCancellation is null
 			? Task.CompletedTask
-			: Task.Run(() => CancelAction(actionCancellation), CancellationToken.None);
+			: Task.Run(() => CancelAction(actionCancellation, restartCount), CancellationToken.None);
 	}
 
 	/// <summary>
@@ -437,7 +451,11 @@ public sealed class IntervalAction : IDisposable
 	/// <see cref="RethrowExceptions"/> reports it.
 	/// </summary>
 	/// <param name="actionCancellation">The source handed to the run.</param>
-	private void CancelAction(CancellationTokenSource actionCancellation)
+	/// <param name="restartCount">
+	/// The value of <see cref="RestartCount"/> when the stop happened. A failure is dropped once a
+	/// restart has happened since, as the restart would have discarded it had it been recorded in time.
+	/// </param>
+	private void CancelAction(CancellationTokenSource actionCancellation, long restartCount)
 	{
 		try
 		{
@@ -451,7 +469,10 @@ public sealed class IntervalAction : IDisposable
 		{
 			lock (Lock)
 			{
-				CancellationFailure = exception.InnerExceptions.Count == 1 ? exception.InnerException : exception;
+				if (RestartCount == restartCount)
+				{
+					CancellationFailure = exception.InnerExceptions.Count == 1 ? exception.InnerException : exception;
+				}
 			}
 		}
 	}
@@ -538,6 +559,7 @@ public sealed class IntervalAction : IDisposable
 			}
 
 			CancellationFailure = null;
+			RestartCount++;
 
 			// Published under the same lock as the generation check, so a stop either sees this loop as
 			// PollingTask or makes this restart publish nothing
