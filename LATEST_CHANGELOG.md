@@ -1,6 +1,8 @@
-## v1.8.1 (patch)
+## v1.8.2 (patch)
 
-Changes since v1.8.0:
+Changes since v1.8.1:
 
-- ci: call the shared Update SDKs workflow instead of the inline script (#116) (matt-edmondson)
+- Explain the expected cancellation in the restart test's catch (Claude)
+- Drop a cancellation failure that lands after a restart [patch] (Claude)
+- Reject Start() options with neither Action nor AsyncAction set [patch] (Claude)
 
