@@ -204,12 +204,20 @@ public sealed class IntervalAction : IDisposable
 	/// what an exception from the user's <see cref="Action"/> leaves behind — is replaceable exactly
 	/// like one that ended normally, so a restart observes the fault and moves on instead.
 	/// </remarks>
-	private static Task WaitAndDiscardOutcomeAsync(Task task) =>
-		task.ContinueWith(
+	private static Task WaitAndDiscardOutcomeAsync(Task task)
+	{
+		if (task.IsCompleted)
+		{
+			_ = task.Exception;
+			return Task.CompletedTask;
+		}
+
+		return task.ContinueWith(
 			static finished => { _ = finished.Exception; },
 			CancellationToken.None,
 			TaskContinuationOptions.None,
 			TaskScheduler.Default);
+	}
 
 	/// <summary>
 	/// Initializes a new instance of the <see cref="IntervalAction"/> class.
