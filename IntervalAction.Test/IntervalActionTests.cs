@@ -865,6 +865,118 @@ public class IntervalActionTests
 	}
 
 	[TestMethod]
+	[DataRow("Stop")]
+	[DataRow("Dispose")]
+	[DataRow("StopThenRunFinishes")]
+	public async Task StopAsyncAfterAnEarlierStopWaitsForTheCancellationCallbacks(string earlierStop)
+	{
+		// Arrange
+		using CallbackGatedAction gated = new();
+		IntervalAction intervalAction = gated.Start();
+		Assert.IsTrue(gated.Started.Wait(TimeSpan.FromSeconds(10)), "The action should start.");
+
+		// Act: an earlier stop is already cancelling the token when StopAsync is called
+		if (earlierStop == "Dispose")
+		{
+			intervalAction.Dispose();
+		}
+		else
+		{
+			intervalAction.Stop();
+		}
+
+		Assert.IsTrue(gated.CallbackEntered.Wait(TimeSpan.FromSeconds(10)), "The cancellation callback should run.");
+		if (earlierStop == "StopThenRunFinishes")
+		{
+			// The run has ended, but the callback the earlier stop started is still running
+			await gated.ActionFinished.Task.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+			await intervalAction.ActionTask!.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+		}
+
+		Task stopTask = intervalAction.StopAsync();
+
+		// Assert: StopAsync waits for the callback, which outlasts the action, then reports its failure
+		await gated.AssertWaitsForCallbackAsync(stopTask).ConfigureAwait(false);
+		InvalidOperationException reported = Assert.ThrowsExactly<InvalidOperationException>(intervalAction.RethrowExceptions);
+		Assert.AreEqual("callback failed", reported.Message);
+	}
+
+	[TestMethod]
+	public async Task ConcurrentStopAsyncCallsBothWaitForTheCancellationCallbacks()
+	{
+		// Arrange
+		using CallbackGatedAction gated = new();
+		IntervalAction intervalAction = gated.Start();
+		Assert.IsTrue(gated.Started.Wait(TimeSpan.FromSeconds(10)), "The action should start.");
+
+		// Act: whichever call's cancel loses the race must still wait for the winner's
+		Task first = intervalAction.StopAsync();
+		Task second = intervalAction.StopAsync();
+		Assert.IsTrue(gated.CallbackEntered.Wait(TimeSpan.FromSeconds(10)), "The cancellation callback should run.");
+
+		// Assert
+		await gated.AssertWaitsForCallbackAsync(Task.WhenAny(first, second).Unwrap()).ConfigureAwait(false);
+		await Task.WhenAll(first, second).ConfigureAwait(false);
+		InvalidOperationException reported = Assert.ThrowsExactly<InvalidOperationException>(intervalAction.RethrowExceptions);
+		Assert.AreEqual("callback failed", reported.Message);
+	}
+
+	/// <summary>
+	/// An asynchronous action that ignores its token and finishes quickly, while a callback on that
+	/// token blocks until released and then throws.
+	/// </summary>
+	private sealed class CallbackGatedAction : IDisposable
+	{
+		private readonly ManualResetEventSlim releaseCallback = new();
+
+		public ManualResetEventSlim Started { get; } = new();
+
+		public ManualResetEventSlim CallbackEntered { get; } = new();
+
+		public TaskCompletionSource ActionFinished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+		public IntervalAction Start() => IntervalAction.Start(new()
+		{
+			PollingInterval = TimeSpan.FromMilliseconds(10),
+			ActionInterval = TimeSpan.FromHours(1),
+			AsyncAction = async cancellationToken =>
+			{
+				cancellationToken.Register(() =>
+				{
+					CallbackEntered.Set();
+					releaseCallback.Wait();
+					throw new InvalidOperationException("callback failed");
+				});
+				Started.Set();
+				await Task.Delay(TimeSpan.FromMilliseconds(50), CancellationToken.None).ConfigureAwait(false);
+				ActionFinished.TrySetResult();
+			},
+		});
+
+		/// <summary>
+		/// Asserts that <paramref name="stopTask"/> is still waiting once the action has finished and
+		/// only the callback is left, then releases the callback and waits for the stop.
+		/// </summary>
+		public async Task AssertWaitsForCallbackAsync(Task stopTask)
+		{
+			await ActionFinished.Task.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+			await Task.Delay(TimeSpan.FromMilliseconds(200)).ConfigureAwait(false);
+			Assert.IsFalse(stopTask.IsCompleted, "Expected StopAsync to wait for the running cancellation callback.");
+
+			releaseCallback.Set();
+			await stopTask.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+		}
+
+		public void Dispose()
+		{
+			releaseCallback.Set();
+			releaseCallback.Dispose();
+			Started.Dispose();
+			CallbackEntered.Dispose();
+		}
+	}
+
+	[TestMethod]
 	public async Task ACancellationCallbackFailureFromBeforeARestartIsNotReportedAfterIt()
 	{
 		// Arrange: the first run's token callback blocks until released, then throws
