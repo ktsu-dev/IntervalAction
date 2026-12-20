@@ -113,6 +113,25 @@ public sealed class IntervalAction : IDisposable
 	private CancellationTokenSource? ActionCancellation { get; set; }
 
 	/// <summary>
+	/// Gets or sets the most recent cancel <see cref="StopCore"/> handed to the thread pool, or
+	/// <see langword="null"/> before the first. Only read or set while holding <see cref="Lock"/>.
+	/// </summary>
+	/// <remarks>
+	/// Cancelling a source whose cancellation was already requested returns at once, without waiting
+	/// for the callbacks the first cancel is still running, and a run can finish while those callbacks
+	/// are still going. A later stop therefore waits on this task, rather than queuing a cancel of its
+	/// own or waiting on nothing, so it does not return while the callbacks are running or before a
+	/// failure they throw is recorded (ktsu-dev/IntervalAction#122). It never faults.
+	/// </remarks>
+	private Task? ActionCancellationTask { get; set; }
+
+	/// <summary>
+	/// Gets or sets the source <see cref="ActionCancellationTask"/> cancels, while it is still
+	/// <see cref="ActionCancellation"/>. Only read or set while holding <see cref="Lock"/>.
+	/// </summary>
+	private CancellationTokenSource? CancellingSource { get; set; }
+
+	/// <summary>
 	/// Gets or sets the interval at which the action should be executed.
 	/// </summary>
 	/// <remarks>
@@ -421,7 +440,8 @@ public sealed class IntervalAction : IDisposable
 	/// <see cref="TryRun(long)"/> refuses to claim a run once the stop has happened.
 	/// </param>
 	/// <param name="cancelTask">
-	/// Completes once the running asynchronous action's token has been cancelled, and never faults.
+	/// Completes once the running asynchronous action's token has been cancelled, or once a cancel an
+	/// earlier stop started has finished, and never faults.
 	/// </param>
 	/// <remarks>
 	/// A restart pending at the time of the stop has either published its loop already, which is then
@@ -430,17 +450,27 @@ public sealed class IntervalAction : IDisposable
 	/// </remarks>
 	private void StopCore(out Task pollingTask, out Task? actionTask, out Task cancelTask)
 	{
-		CancellationTokenSource? actionCancellation;
-		long restartCount;
+		Task? cancelToStart = null;
 
 		lock (Lock)
 		{
-			restartCount = RestartCount;
+			long restartCount = RestartCount;
 			StopGeneration++;
 			EndPolling();
-			actionCancellation = ActionCancellation;
 			pollingTask = PollingTask;
 			actionTask = ActionTask;
+
+			if (ActionCancellation is { } actionCancellation && actionCancellation != CancellingSource)
+			{
+				cancelToStart = new Task(() => CancelAction(actionCancellation, restartCount), CancellationToken.None);
+				ActionCancellationTask = cancelToStart;
+				CancellingSource = actionCancellation;
+			}
+
+			// Otherwise an earlier stop is already cancelling the running action's token, or cancelled
+			// the last run's, and its callbacks may still be running. Cancelling again would return at
+			// once without waiting for them (ktsu-dev/IntervalAction#122).
+			cancelTask = ActionCancellationTask ?? Task.CompletedTask;
 		}
 
 		// Cancelling runs the token's callbacks, and whatever continuations they complete, on the
@@ -448,9 +478,7 @@ public sealed class IntervalAction : IDisposable
 		// cleanup, so cancelling here would hold the caller of Stop() for as long as the cleanup took,
 		// or deadlock a UI thread the cleanup marshals back to (ktsu-dev/IntervalAction#83). The cancel
 		// is handed to the thread pool instead, outside the lock for the same reason.
-		cancelTask = actionCancellation is null
-			? Task.CompletedTask
-			: Task.Run(() => CancelAction(actionCancellation, restartCount), CancellationToken.None);
+		cancelToStart?.Start(TaskScheduler.Default);
 	}
 
 	/// <summary>
@@ -863,6 +891,7 @@ public sealed class IntervalAction : IDisposable
 				if (ActionCancellation == cancellation)
 				{
 					ActionCancellation = null;
+					CancellingSource = null;
 				}
 			}
 
