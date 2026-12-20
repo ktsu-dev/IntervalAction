@@ -1,8 +1,6 @@
-## v1.8.2 (patch)
+## v1.8.3 (patch)
 
-Changes since v1.8.1:
+Changes since v1.8.2:
 
-- Explain the expected cancellation in the restart test's catch (Claude)
-- Drop a cancellation failure that lands after a restart [patch] (Claude)
-- Reject Start() options with neither Action nor AsyncAction set [patch] (Claude)
+- Wait for an earlier stop's cancellation callbacks in StopAsync [patch] (Claude)
 
