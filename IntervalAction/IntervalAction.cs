@@ -107,6 +107,16 @@ public sealed class IntervalAction : IDisposable
 	[ThreadStatic]
 	private static Task? currentSynchronousRun;
 
+	/// <summary>Sets <see cref="currentSynchronousRun"/> for the current thread.</summary>
+	/// <param name="run">The run to record, or <see langword="null"/> to clear it.</param>
+	/// <returns>The value it replaced, for restoring once the run's <see cref="Action"/> returns.</returns>
+	private static Task? SetCurrentSynchronousRun(Task? run)
+	{
+		Task? previous = currentSynchronousRun;
+		currentSynchronousRun = run;
+		return previous;
+	}
+
 	/// <summary>
 	/// Gets or sets a value indicating whether polling should continue.
 	/// </summary>
@@ -814,15 +824,14 @@ public sealed class IntervalAction : IDisposable
 						return;
 					}
 
-					Task? enclosingRun = currentSynchronousRun;
-					currentSynchronousRun = run;
+					Task? enclosingRun = SetCurrentSynchronousRun(run);
 					try
 					{
 						Action();
 					}
 					finally
 					{
-						currentSynchronousRun = enclosingRun;
+						SetCurrentSynchronousRun(enclosingRun);
 
 						// A failed run still counts, as it does for FromLastStart, so a restart after
 						// a fault waits out the interval instead of running the action again at once
