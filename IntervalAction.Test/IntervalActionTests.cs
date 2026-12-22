@@ -537,6 +537,104 @@ public class IntervalActionTests
 	}
 
 	/// <summary>
+	/// A synchronous action that hands its shutdown to a background task, the usual way to stop from
+	/// inside a run before #103. That task is not the run and the run does not wait on it, so its
+	/// StopAsync() must wait for the run to finish. It inherited the run's marker and returned while
+	/// the run was still executing (ktsu-dev/IntervalAction#108).
+	/// </summary>
+	[TestMethod]
+	public async Task StopAsyncFromWorkTheActionForkedWaitsForTheRun()
+	{
+		// Arrange
+		TimeSpan patience = TimeSpan.FromSeconds(5);
+		TimeSpan runLength = TimeSpan.FromMilliseconds(300);
+		int runs = 0;
+		bool stopReturnedDuringRun = false;
+		TaskCompletionSource<IntervalAction> self = new(TaskCreationOptions.RunContinuationsAsynchronously);
+		TaskCompletionSource<bool> forkedStopReturned = new(TaskCreationOptions.RunContinuationsAsynchronously);
+		using IntervalAction intervalAction = IntervalAction.Start(new()
+		{
+			PollingInterval = TimeSpan.FromMilliseconds(10),
+			Action = () =>
+			{
+				if (Interlocked.Increment(ref runs) != 1)
+				{
+					return;
+				}
+
+				IntervalAction running = self.Task.GetAwaiter().GetResult();
+				_ = Task.Run(async () =>
+				{
+					await running.StopAsync().ConfigureAwait(false);
+					forkedStopReturned.TrySetResult(true);
+				});
+
+				// The rest of the run, during which the forked StopAsync() must not return
+				Volatile.Write(ref stopReturnedDuringRun, forkedStopReturned.Task.Wait(runLength));
+			},
+		});
+
+		// Act
+		self.SetResult(intervalAction);
+
+		// Assert
+		Assert.AreSame(forkedStopReturned.Task, await Task.WhenAny(forkedStopReturned.Task, Task.Delay(patience)).ConfigureAwait(false),
+			$"StopAsync called from a task the action started had not returned after {patience.TotalSeconds} s.");
+		Assert.IsFalse(Volatile.Read(ref stopReturnedDuringRun),
+			"StopAsync called from a task the action started returned while the run was still executing.");
+	}
+
+	/// <summary>
+	/// An asynchronous action cannot tell its own flow from work it forks, so it documents
+	/// <see cref="ExecutionContext.SuppressFlow"/> for handing shutdown to a background task. A
+	/// StopAsync() started that way waits for the run (ktsu-dev/IntervalAction#108).
+	/// </summary>
+	[TestMethod]
+	public async Task StopAsyncFromWorkTheAsyncActionForkedWithoutFlowWaitsForTheRun()
+	{
+		// Arrange
+		TimeSpan patience = TimeSpan.FromSeconds(5);
+		TimeSpan runLength = TimeSpan.FromMilliseconds(300);
+		int runs = 0;
+		bool stopReturnedDuringRun = false;
+		TaskCompletionSource<IntervalAction> self = new(TaskCreationOptions.RunContinuationsAsynchronously);
+		TaskCompletionSource<bool> forkedStopReturned = new(TaskCreationOptions.RunContinuationsAsynchronously);
+		using IntervalAction intervalAction = IntervalAction.Start(new()
+		{
+			PollingInterval = TimeSpan.FromMilliseconds(10),
+			AsyncAction = async token =>
+			{
+				if (Interlocked.Increment(ref runs) != 1)
+				{
+					return;
+				}
+
+				IntervalAction running = await self.Task.ConfigureAwait(false);
+				using (ExecutionContext.SuppressFlow())
+				{
+					_ = Task.Run(async () =>
+					{
+						await running.StopAsync().ConfigureAwait(false);
+						forkedStopReturned.TrySetResult(true);
+					}, CancellationToken.None);
+				}
+
+				Task first = await Task.WhenAny(forkedStopReturned.Task, Task.Delay(runLength, CancellationToken.None)).ConfigureAwait(false);
+				Volatile.Write(ref stopReturnedDuringRun, first == forkedStopReturned.Task);
+			},
+		});
+
+		// Act
+		self.SetResult(intervalAction);
+
+		// Assert
+		Assert.AreSame(forkedStopReturned.Task, await Task.WhenAny(forkedStopReturned.Task, Task.Delay(patience)).ConfigureAwait(false),
+			$"StopAsync called from a task the action started had not returned after {patience.TotalSeconds} s.");
+		Assert.IsFalse(Volatile.Read(ref stopReturnedDuringRun),
+			"StopAsync called from a task the action started without its flow returned while the run was still executing.");
+	}
+
+	/// <summary>
 	/// Checks that a StopAsync() called from the action's first run returned, that polling ended with
 	/// no further run, and that a later StopAsync() from outside the action completes too.
 	/// </summary>

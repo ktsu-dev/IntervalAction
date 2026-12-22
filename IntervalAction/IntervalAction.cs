@@ -75,16 +75,37 @@ public sealed class IntervalAction : IDisposable
 	internal Task? ActionTask { get; set; }
 
 	/// <summary>
-	/// The <see cref="ActionTask"/> of the run whose code is executing on the current asynchronous
-	/// flow, or <see langword="null"/> outside any run.
+	/// The <see cref="ActionTask"/> of the asynchronous run whose code is executing on the current
+	/// asynchronous flow, or <see langword="null"/> outside any such run.
 	/// </summary>
 	/// <remarks>
+	/// <para>
 	/// <see cref="StopAsync"/> reads it to tell when it is being called from the very run it would
 	/// wait for, which could then never finish (ktsu-dev/IntervalAction#103). It holds the run's task
 	/// rather than the instance, so work the action leaves behind, which inherits the value, is not
 	/// mistaken for a later run of the same instance.
+	/// </para>
+	/// <para>
+	/// Work the asynchronous action forks while the run is in flight inherits the value too, and
+	/// nothing tells it apart from the run's own flow, which resumes on arbitrary threads. Such work
+	/// is treated as the run (ktsu-dev/IntervalAction#108). Synchronous runs use
+	/// <see cref="currentSynchronousRun"/> instead, which forked work does not inherit.
+	/// </para>
 	/// </remarks>
 	private static readonly AsyncLocal<Task?> CurrentRun = new();
+
+	/// <summary>
+	/// The <see cref="ActionTask"/> of the synchronous run whose <see cref="Action"/> is executing on
+	/// the current thread, or <see langword="null"/> outside one.
+	/// </summary>
+	/// <remarks>
+	/// A synchronous run that waits on <see cref="StopAsync"/> always does so on the thread running
+	/// <see cref="Action"/>, so a marker set only around that call identifies it exactly. Unlike
+	/// <see cref="CurrentRun"/>, it does not flow into a task the action starts, so such a task's
+	/// <see cref="StopAsync"/> waits for the run (ktsu-dev/IntervalAction#108).
+	/// </remarks>
+	[ThreadStatic]
+	private static Task? currentSynchronousRun;
 
 	/// <summary>
 	/// Gets or sets a value indicating whether polling should continue.
@@ -386,9 +407,21 @@ public sealed class IntervalAction : IDisposable
 	/// polling loop to exit. A later <see cref="StopAsync"/> from outside the action waits for that run
 	/// as usual.
 	/// </para>
+	/// <para>
+	/// A task that <see cref="IntervalActionOptions.Action"/> starts, such as one handed the shutdown
+	/// with <see cref="Task.Run(Action)"/>, is not the run, and its call waits for the run as one from
+	/// outside does. Work that <see cref="IntervalActionOptions.AsyncAction"/> starts cannot be told
+	/// apart from the run's own flow, so it is treated as the run and does not wait for it. To hand
+	/// the shutdown of an asynchronous action to a background task that waits for the run, start that
+	/// task inside <see cref="ExecutionContext.SuppressFlow"/>.
+	/// </para>
 	/// </remarks>
 	public async Task StopAsync()
 	{
+		// Read before the first await, which may resume on another thread
+		Task? callingSynchronousRun = currentSynchronousRun;
+		Task? callingRun = CurrentRun.Value;
+
 		// Only the loop and run this stop ended are waited on. A restart requested afterwards publishes a
 		// new loop, which polls until some later stop, so reading PollingTask again here could wait on
 		// it forever (ktsu-dev/IntervalAction#91).
@@ -401,7 +434,7 @@ public sealed class IntervalAction : IDisposable
 		await cancelTask.ConfigureAwait(false);
 
 		// Waiting on the run this is called from would wait on itself (ktsu-dev/IntervalAction#103)
-		if (actionTask is not null && actionTask != CurrentRun.Value)
+		if (actionTask is not null && actionTask != callingRun && actionTask != callingSynchronousRun)
 		{
 			await WaitAndDiscardOutcomeAsync(actionTask).ConfigureAwait(false);
 		}
@@ -776,17 +809,21 @@ public sealed class IntervalAction : IDisposable
 
 				ActionTask = Task.Run(() =>
 				{
-					if (!TryBeginRun(stopGeneration, now))
+					if (!TryBeginRun(stopGeneration, now, out Task? run))
 					{
 						return;
 					}
 
+					Task? enclosingRun = currentSynchronousRun;
+					currentSynchronousRun = run;
 					try
 					{
 						Action();
 					}
 					finally
 					{
+						currentSynchronousRun = enclosingRun;
+
 						// A failed run still counts, as it does for FromLastStart, so a restart after
 						// a fault waits out the interval instead of running the action again at once
 						if (IntervalType == IntervalType.FromLastCompletion)
@@ -808,6 +845,7 @@ public sealed class IntervalAction : IDisposable
 	/// </summary>
 	/// <param name="stopGeneration">The value of <see cref="StopGeneration"/> the run was claimed under.</param>
 	/// <param name="claimedAt">The <see cref="GetTimestamp"/> reading the run was judged due at.</param>
+	/// <param name="run">This run's <see cref="ActionTask"/>, read under <see cref="Lock"/>.</param>
 	/// <returns><see langword="false"/> if <see cref="Stop"/> has been called since the run was claimed.</returns>
 	/// <remarks>
 	/// <para>
@@ -822,10 +860,11 @@ public sealed class IntervalAction : IDisposable
 	/// came out just short of due and slipped a whole polling interval.
 	/// </para>
 	/// </remarks>
-	private bool TryBeginRun(long stopGeneration, long claimedAt)
+	private bool TryBeginRun(long stopGeneration, long claimedAt, out Task? run)
 	{
 		lock (Lock)
 		{
+			run = null;
 			if (StopGeneration != stopGeneration)
 			{
 				return false;
@@ -840,9 +879,8 @@ public sealed class IntervalAction : IDisposable
 			}
 
 			// TryRun assigns ActionTask under this lock before the run can take it, and does not replace
-			// it until the run completes, so it is this run's task. Set from this synchronous method, the
-			// value stays on the caller's flow and reaches the action.
-			CurrentRun.Value = ActionTask;
+			// it until the run completes, so it is this run's task
+			run = ActionTask;
 
 			return true;
 		}
@@ -860,10 +898,13 @@ public sealed class IntervalAction : IDisposable
 	{
 		try
 		{
-			if (!TryBeginRun(stopGeneration, claimedAt))
+			if (!TryBeginRun(stopGeneration, claimedAt, out Task? run))
 			{
 				return;
 			}
+
+			// Set on this method's flow, so it reaches the action and is undone when this run returns
+			CurrentRun.Value = run;
 
 			try
 			{
