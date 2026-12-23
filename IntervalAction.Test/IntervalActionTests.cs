@@ -1718,6 +1718,119 @@ public class IntervalActionTests
 		Assert.IsLessThan(interval.TotalMilliseconds * 1.25, longestGap, $"Expected the action to run every {interval.TotalMilliseconds} ms, not every {interval.TotalMilliseconds} ms plus its run time, but runs were at {string.Join(", ", times)} ms.");
 	}
 
+	[TestMethod]
+	public async Task ContinueOnExceptionKeepsRunningAndReportsTheFailureOnce()
+	{
+		int runs = 0;
+		ConcurrentQueue<Exception> reported = new();
+		IntervalAction intervalAction = IntervalAction.Start(new()
+		{
+			PollingInterval = TimeSpan.FromMilliseconds(20),
+			ActionInterval = TimeSpan.FromMilliseconds(100),
+			ContinueOnException = true,
+			OnException = reported.Enqueue,
+			Action = () =>
+			{
+				if (Interlocked.Increment(ref runs) == 2)
+				{
+					throw new InvalidOperationException("transient");
+				}
+			},
+		});
+
+		await Task.Delay(1500).ConfigureAwait(false);
+		await intervalAction.StopAsync().ConfigureAwait(false);
+
+		Assert.IsGreaterThanOrEqualTo(6, runs, $"Expected the action to keep running after its failed run, but it ran {runs} times.");
+		Assert.HasCount(1, reported);
+		Assert.AreEqual("transient", reported.Single().Message);
+
+		// The failure was handed to OnException and polling went on, so there is nothing left to rethrow
+		intervalAction.RethrowExceptions();
+	}
+
+	[TestMethod]
+	public async Task ContinueOnExceptionKeepsRunningAnAsyncActionThatTimesOut()
+	{
+		int runs = 0;
+		ConcurrentQueue<Exception> reported = new();
+		IntervalAction intervalAction = IntervalAction.Start(new()
+		{
+			PollingInterval = TimeSpan.FromMilliseconds(20),
+			ActionInterval = TimeSpan.FromMilliseconds(100),
+			ContinueOnException = true,
+			OnException = reported.Enqueue,
+			AsyncAction = async _ =>
+			{
+				await Task.Yield();
+				if (Interlocked.Increment(ref runs) == 1)
+				{
+					throw new TaskCanceledException("http timeout");
+				}
+			},
+		});
+
+		await Task.Delay(1500).ConfigureAwait(false);
+		await intervalAction.StopAsync().ConfigureAwait(false);
+
+		Assert.IsGreaterThanOrEqualTo(6, runs, $"Expected the action to keep running after its failed run, but it ran {runs} times.");
+		Assert.HasCount(1, reported);
+		Assert.IsInstanceOfType<TaskCanceledException>(reported.Single());
+		intervalAction.RethrowExceptions();
+	}
+
+	[TestMethod]
+	public async Task OnExceptionWithoutContinueReportsTheFailureAndPollingStops()
+	{
+		int runs = 0;
+		ConcurrentQueue<Exception> reported = new();
+		IntervalAction intervalAction = IntervalAction.Start(new()
+		{
+			PollingInterval = TimeSpan.FromMilliseconds(20),
+			ActionInterval = TimeSpan.FromMilliseconds(100),
+			OnException = reported.Enqueue,
+			Action = () =>
+			{
+				if (Interlocked.Increment(ref runs) == 2)
+				{
+					throw new InvalidOperationException("transient");
+				}
+			},
+		});
+
+		await Task.Delay(1500).ConfigureAwait(false);
+		await intervalAction.StopAsync().ConfigureAwait(false);
+
+		Assert.AreEqual(2, runs, "Expected polling to stop after the failed run, as it does by default.");
+		Assert.HasCount(1, reported);
+		InvalidOperationException rethrown = Assert.ThrowsExactly<InvalidOperationException>(intervalAction.RethrowExceptions);
+		Assert.AreSame(reported.Single(), rethrown);
+	}
+
+	[TestMethod]
+	public async Task ByDefaultAFailedRunEndsPolling()
+	{
+		int runs = 0;
+		IntervalAction intervalAction = IntervalAction.Start(new()
+		{
+			PollingInterval = TimeSpan.FromMilliseconds(20),
+			ActionInterval = TimeSpan.FromMilliseconds(100),
+			Action = () =>
+			{
+				if (Interlocked.Increment(ref runs) == 2)
+				{
+					throw new InvalidOperationException("transient");
+				}
+			},
+		});
+
+		await Task.Delay(1500).ConfigureAwait(false);
+		await intervalAction.StopAsync().ConfigureAwait(false);
+
+		Assert.AreEqual(2, runs, "Expected polling to stop after the failed run.");
+		Assert.ThrowsExactly<InvalidOperationException>(intervalAction.RethrowExceptions);
+	}
+
 	/// <summary>
 	/// Starts an instance whose polling loop runs the action once and then leaves <see cref="IntervalAction.TryRun()"/> to the test.
 	/// </summary>

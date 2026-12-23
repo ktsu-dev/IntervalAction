@@ -1,4 +1,4 @@
-// Copyright (c) 2023-2026 ktsu-dev contributors
+﻿// Copyright (c) 2023-2026 ktsu-dev contributors
 
 namespace ktsu.IntervalAction;
 
@@ -65,6 +65,37 @@ public class IntervalActionOptions
 	/// Set either this or <see cref="Action"/>, not both.
 	/// </remarks>
 	public Func<CancellationToken, Task>? AsyncAction { get; init; }
+
+	/// <summary>
+	/// Called with the exception a run of the action failed with, once per failed run, on the thread
+	/// the run failed on and before the polling loop sees the failure.
+	/// </summary>
+	/// <remarks>
+	/// A run of <see cref="AsyncAction"/> that ends with <see cref="OperationCanceledException"/>
+	/// because <see cref="IntervalAction.Stop"/> cancelled its token has not failed, and is not
+	/// reported. The callback should not throw: an exception it throws becomes the run's failure in
+	/// place of the action's. Setting this does not change what happens after a failure; see
+	/// <see cref="ContinueOnException"/>.
+	/// </remarks>
+	public Action<Exception>? OnException { get; init; }
+
+	/// <summary>
+	/// Whether polling goes on after a run of the action fails. Default is <see langword="false"/>.
+	/// </summary>
+	/// <remarks>
+	/// <para>
+	/// By default, the polling tick after a failed run rethrows its exception and polling ends, so the
+	/// action does not run again until <see cref="IntervalAction.Restart"/>, and
+	/// <see cref="IntervalAction.RethrowExceptions"/> reports the failure.
+	/// </para>
+	/// <para>
+	/// When <see langword="true"/>, a failed run counts toward <see cref="ActionInterval"/> like any
+	/// other, and the action runs again when it is next due. The failure is then considered handled:
+	/// report it through <see cref="OnException"/>, because
+	/// <see cref="IntervalAction.RethrowExceptions"/> does not.
+	/// </para>
+	/// </remarks>
+	public bool ContinueOnException { get; init; }
 
 	/// <summary>
 	/// The type of interval measurement for the action, either from the last completion or start time of the action.
