@@ -1,6 +1,6 @@
-## v1.8.3 (patch)
+## v1.8.4-pre.1 (prerelease)
 
-Changes since v1.8.2:
+Changes since v1.8.3:
 
-- Wait for an earlier stop's cancellation callbacks in StopAsync [patch] (Claude)
+- Bump Polyfill from 12.0.0 to 12.1.0 (dependabot[bot])
 
