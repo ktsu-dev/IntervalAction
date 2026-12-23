@@ -234,12 +234,16 @@ public sealed class IntervalAction : IDisposable
 	/// Awaiting a faulted task rethrows its exception. A previous polling loop that faulted — which is
 	/// what an exception from the user's <see cref="Action"/> leaves behind — is replaceable exactly
 	/// like one that ended normally, so a restart observes the fault and moves on instead.
+	/// The continuation only observes the outcome, so it runs synchronously: a task that has already
+	/// finished is waited on without queuing work to the thread pool. That lets <see cref="Start(IntervalActionOptions)"/>,
+	/// and a restart with nothing left to wait for, return without blocking on a pool thread, which
+	/// would stall under thread-pool starvation and cannot happen at all on single-threaded WebAssembly.
 	/// </remarks>
 	private static Task WaitAndDiscardOutcomeAsync(Task task) =>
 		task.ContinueWith(
 			static finished => { _ = finished.Exception; },
 			CancellationToken.None,
-			TaskContinuationOptions.None,
+			TaskContinuationOptions.ExecuteSynchronously,
 			TaskScheduler.Default);
 
 	/// <summary>
