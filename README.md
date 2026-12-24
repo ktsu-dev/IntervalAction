@@ -180,7 +180,7 @@ It implements `IDisposable`.
 |------|------------|-------------|-------------|
 | `Start` | `IntervalActionOptions options` | `IntervalAction` | Static factory method to create and start an interval action |
 | `Stop` | | `void` | Stops the scheduled action from running; a run already in progress is not waited for. An async action's token is cancelled on the thread pool, so its cancellation cleanup never runs on, or blocks, the caller's thread |
-| `StopAsync` | | `Task` | Stops the scheduled action, then completes once the polling loop has exited and any run in progress has finished. Use it before disposing anything the action uses. Called from inside the action, it does not wait for the run it is called from, so the action can stop its own polling |
+| `StopAsync` | | `Task` | Stops the scheduled action, then completes once the polling loop has exited and any run in progress has finished. Use it before disposing anything the action uses. Called from inside the action, it does not wait for the run it is called from, so the action can stop its own polling. A task a synchronous `Action` starts waits for the run as usual; one an `AsyncAction` starts is treated as the run unless it was started inside `ExecutionContext.SuppressFlow()` |
 | `Restart` | | `void` | Restarts a previously stopped action |
 | `RestartAsync` | | `Task` | Restarts a previously stopped action, completing once the new polling loop has started |
 | `ChangeInterval` | `TimeSpan actionInterval` | `void` | Changes the interval of a running action. It applies from the next poll and is measured from the last run, and a run in progress is not interrupted |
