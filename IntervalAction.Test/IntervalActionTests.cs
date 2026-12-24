@@ -1816,6 +1816,70 @@ public class IntervalActionTests
 		Assert.IsLessThan(interval.TotalMilliseconds * 1.25, longestGap, $"Expected the action to run every {interval.TotalMilliseconds} ms, not every {interval.TotalMilliseconds} ms plus its run time, but runs were at {string.Join(", ", times)} ms.");
 	}
 
+	[TestMethod]
+	public async Task RestartAsyncOfAStoppedInstanceCompletesSynchronously()
+	{
+		IntervalAction intervalAction = IntervalAction.Start(new()
+		{
+			PollingInterval = TimeSpan.FromHours(1),
+			ActionInterval = TimeSpan.FromHours(1),
+			Action = static () => { },
+		});
+		await intervalAction.StopAsync().ConfigureAwait(false);
+
+		// Nothing is left to wait for, so the restart must not hop to the thread pool to find that out
+		Task restart = intervalAction.RestartAsync();
+		bool completedSynchronously = restart.IsCompleted;
+		await restart.ConfigureAwait(false);
+		await intervalAction.StopAsync().ConfigureAwait(false);
+
+		Assert.IsTrue(completedSynchronously, "Expected RestartAsync() of a stopped instance whose loop has finished to complete before returning.");
+		intervalAction.RethrowExceptions();
+	}
+
+	[TestMethod]
+	public void StartReturnsWhileTheThreadPoolIsStarved()
+	{
+		ThreadPool.GetMinThreads(out int minWorkers, out _);
+		ThreadPool.GetMaxThreads(out int maxWorkers, out _);
+		int workers = Math.Min(maxWorkers, Math.Max(minWorkers, Environment.ProcessorCount));
+		using ManualResetEventSlim release = new(false);
+		using CountdownEvent blocked = new(workers);
+		IntervalAction? intervalAction = null;
+		try
+		{
+			// Hold every worker the pool keeps without injecting more, so queued work waits for injection
+			for (int i = 0; i < workers; i++)
+			{
+				ThreadPool.UnsafeQueueUserWorkItem(_ =>
+				{
+					blocked.Signal();
+					release.Wait();
+				}, null);
+			}
+
+			Assert.IsTrue(blocked.Wait(TimeSpan.FromSeconds(30)), "Expected the blocking work items to occupy the pool's workers.");
+
+			Stopwatch stopwatch = Stopwatch.StartNew();
+			intervalAction = IntervalAction.Start(new()
+			{
+				PollingInterval = TimeSpan.FromHours(1),
+				ActionInterval = TimeSpan.FromHours(1),
+				Action = static () => { },
+			});
+			stopwatch.Stop();
+
+			Assert.IsLessThan(200, stopwatch.ElapsedMilliseconds, $"Expected Start() not to wait for thread-pool work, but it took {stopwatch.ElapsedMilliseconds} ms with every worker busy.");
+		}
+		finally
+		{
+			release.Set();
+			intervalAction?.StopAsync().Wait(CancellationToken.None);
+		}
+
+		intervalAction.RethrowExceptions();
+	}
+
 	/// <summary>
 	/// Starts an instance whose polling loop runs the action once and then leaves <see cref="IntervalAction.TryRun()"/> to the test.
 	/// </summary>
