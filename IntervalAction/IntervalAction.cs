@@ -176,6 +176,16 @@ public sealed class IntervalAction : IDisposable
 	/// </summary>
 	private IntervalType IntervalType { get; init; }
 
+	/// <summary>
+	/// Gets the callback a failed run reports its exception to, or <see langword="null"/>.
+	/// </summary>
+	private Action<Exception>? OnException { get; init; }
+
+	/// <summary>
+	/// Gets whether polling goes on after a failed run, instead of the next tick rethrowing its exception.
+	/// </summary>
+	private bool ContinueOnException { get; init; }
+
 	private Lock Lock { get; } = new();
 
 	/// <summary>
@@ -354,7 +364,9 @@ public sealed class IntervalAction : IDisposable
 			Action = intervalActionOptions.Action ?? IntervalActionOptions.NoAction,
 			AsyncAction = intervalActionOptions.AsyncAction,
 			ActionInterval = intervalActionOptions.ActionInterval,
-			IntervalType = intervalActionOptions.IntervalType
+			IntervalType = intervalActionOptions.IntervalType,
+			OnException = intervalActionOptions.OnException,
+			ContinueOnException = intervalActionOptions.ContinueOnException,
 		};
 
 		intervalAction.Restart();
@@ -793,7 +805,9 @@ public sealed class IntervalAction : IDisposable
 		{
 			if (ActionTask?.IsCompleted ?? false)
 			{
-				if (GetActionFailure(ActionTask) is { } failure)
+				// With ContinueOnException the failure was reported to OnException as the run failed, so
+				// it is only observed here, and the slot is cleared like a successful run's
+				if (GetActionFailure(ActionTask) is { } failure && !ContinueOnException)
 				{
 					// Rethrow through ExceptionDispatchInfo so the trace still shows where the action failed
 					Rethrow(failure);
@@ -832,6 +846,11 @@ public sealed class IntervalAction : IDisposable
 					try
 					{
 						Action();
+					}
+					catch (Exception exception)
+					{
+						ReportFailure(exception);
+						throw;
 					}
 					finally
 					{
@@ -928,6 +947,11 @@ public sealed class IntervalAction : IDisposable
 				// Stop() asked the action to give up, and it did: that is how a run ends after a stop,
 				// not a failure to report
 			}
+			catch (Exception exception)
+			{
+				ReportFailure(exception);
+				throw;
+			}
 			finally
 			{
 				// A failed run still counts, as it does for FromLastStart, so a restart after a fault
@@ -952,6 +976,16 @@ public sealed class IntervalAction : IDisposable
 			cancellation.Dispose();
 		}
 	}
+
+	/// <summary>
+	/// Hands the exception a run failed with to <see cref="OnException"/>, if one was given.
+	/// </summary>
+	/// <param name="exception">The exception the action threw.</param>
+	/// <remarks>
+	/// Called from the run itself, outside <see cref="Lock"/>, so the callback may call
+	/// <see cref="Stop"/> or <see cref="Restart"/> without deadlocking.
+	/// </remarks>
+	private void ReportFailure(Exception exception) => OnException?.Invoke(exception);
 
 	/// <summary>
 	/// Returns the exception a finished action run failed with, or <see langword="null"/> if it succeeded.
@@ -1034,6 +1068,9 @@ public sealed class IntervalAction : IDisposable
 	/// Failing that, it reports an exception a callback on the asynchronous action's token threw when
 	/// a stop cancelled it.
 	/// A restart still discards such an exception, as it does a faulted polling loop.
+	/// With <see cref="IntervalActionOptions.ContinueOnException"/> set, a failed run is handled by
+	/// polling on, and reported only through <see cref="IntervalActionOptions.OnException"/>, so it is
+	/// not rethrown here.
 	/// </remarks>
 	public void RethrowExceptions()
 	{
@@ -1043,7 +1080,7 @@ public sealed class IntervalAction : IDisposable
 		{
 			lock (Lock)
 			{
-				exception = ActionTask is { IsCompleted: true } finishedAction
+				exception = !ContinueOnException && ActionTask is { IsCompleted: true } finishedAction
 					? GetActionFailure(finishedAction)
 					: null;
 

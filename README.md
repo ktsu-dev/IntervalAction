@@ -123,6 +123,26 @@ await intervalAction.StopAsync();
 intervalAction.RethrowExceptions(); // Reports a failure from the final run, if there was one
 ```
 
+### Handling Failures
+
+By default, an exception from the action ends polling: the action does not run again until
+`Restart()`, and `RethrowExceptions()` reports the failure. For a background poller that should
+survive a transient failure, set `ContinueOnException` and report failures through `OnException`:
+
+```csharp
+using ktsu.IntervalAction;
+
+var intervalAction = IntervalAction.Start(new()
+{
+    AsyncAction = async cancellationToken => await RefreshCacheAsync(cancellationToken),
+    ActionInterval = TimeSpan.FromMinutes(5),
+    // Called once per failed run, on the thread the run failed on
+    OnException = exception => logger.LogWarning(exception, "Cache refresh failed"),
+    // The failed run counts toward the interval, and the action runs again when it is next due
+    ContinueOnException = true,
+});
+```
+
 ### Dynamic Interval Adjustment
 
 ```csharp
@@ -164,7 +184,7 @@ It implements `IDisposable`.
 | `Restart` | | `void` | Restarts a previously stopped action |
 | `RestartAsync` | | `Task` | Restarts a previously stopped action, completing once the new polling loop has started |
 | `ChangeInterval` | `TimeSpan actionInterval` | `void` | Changes the interval of a running action. It applies from the next poll and is measured from the last run, and a run in progress is not interrupted |
-| `RethrowExceptions` | | `void` | Rethrows the exception the action last failed with, if any |
+| `RethrowExceptions` | | `void` | Rethrows the exception the action last failed with, if any. By default a failed run ends polling until `Restart`; with `ContinueOnException` set, failures are reported only through `OnException` and are not rethrown here |
 | `Dispose` | | `void` | Stops the action for good, like `Stop`, after which `Restart` throws `ObjectDisposedException`. An instance that is never stopped or disposed keeps running even when nothing references it |
 
 ### `IntervalActionOptions` Class
@@ -180,6 +200,8 @@ Configuration options for an interval action.
 | `ActionInterval` | `TimeSpan` | The interval between executions (required) |
 | `PollingInterval` | `TimeSpan` | How frequently to check if action should run (optional, default 1 second; must be between 1 ms and `int.MaxValue` ms, about 24.8 days) |
 | `IntervalType` | `IntervalType` | Determines how intervals are measured (optional, default FromLastCompletion) |
+| `OnException` | `Action<Exception>` | Called with the exception of each failed run, on the thread the run failed on (optional). A cancellation that `Stop()` requested is not a failure |
+| `ContinueOnException` | `bool` | Whether polling goes on after a failed run (optional, default `false`, which ends polling until `Restart`) |
 
 ### `IntervalType` Enum
 
